@@ -1,12 +1,117 @@
 {
-  "measured": false,
+  "measured": true,
   "meta": {
-    "note": "Placeholder. Run `python bench/bench_sdpa.py` on a CUDA GPU to overwrite with measurements.",
+    "gpu": "NVIDIA L4",
+    "compute_capability": "sm89",
+    "tiled_backend": "flash",
+    "torch": "2.14.1+cu130",
     "dtype": "float16",
     "batch": 4,
     "heads": 16,
     "head_dim": 64,
-    "causal": false
+    "causal": false,
+    "date": "2026-12-06"
   },
-  "results": []
+  "results": [
+    {
+      "N": 512,
+      "backend": "math",
+      "fwd_ms": 2.9265921115875244,
+      "fwd_bwd_ms": 6.464511871337891,
+      "peak_mem_mb": 316.25,
+      "oom": false
+    },
+    {
+      "N": 512,
+      "backend": "flash",
+      "fwd_ms": 0.09830400347709656,
+      "fwd_bwd_ms": 0.40143999457359314,
+      "peak_mem_mb": 64.5009765625,
+      "oom": false,
+      "max_abs_diff": 0.000244140625
+    },
+    {
+      "N": 1024,
+      "backend": "math",
+      "fwd_ms": 11.430912017822266,
+      "fwd_bwd_ms": 24.395776748657227,
+      "peak_mem_mb": 1128.25,
+      "oom": false
+    },
+    {
+      "N": 1024,
+      "backend": "flash",
+      "fwd_ms": 0.2662400007247925,
+      "fwd_bwd_ms": 1.1274240016937256,
+      "peak_mem_mb": 112.7509765625,
+      "oom": false,
+      "max_abs_diff": 0.000244140625
+    },
+    {
+      "N": 2048,
+      "backend": "math",
+      "fwd_ms": 43.480064392089844,
+      "fwd_bwd_ms": 93.70214080810547,
+      "peak_mem_mb": 4288.25,
+      "oom": false
+    },
+    {
+      "N": 2048,
+      "backend": "flash",
+      "fwd_ms": 1.0147839784622192,
+      "fwd_bwd_ms": 4.635647773742676,
+      "peak_mem_mb": 209.2509765625,
+      "oom": false,
+      "max_abs_diff": 0.0001220703125
+    },
+    {
+      "N": 4096,
+      "backend": "math",
+      "fwd_ms": 168.26573181152344,
+      "fwd_bwd_ms": 376.7777404785156,
+      "peak_mem_mb": 16752.25,
+      "oom": false
+    },
+    {
+      "N": 4096,
+      "backend": "flash",
+      "fwd_ms": 4.612095832824707,
+      "fwd_bwd_ms": 19.105791091918945,
+      "peak_mem_mb": 402.2509765625,
+      "oom": false,
+      "max_abs_diff": 0.0001220703125
+    },
+    {
+      "N": 8192,
+      "backend": "math",
+      "fwd_ms": null,
+      "fwd_bwd_ms": null,
+      "peak_mem_mb": null,
+      "oom": true
+    },
+    {
+      "N": 8192,
+      "backend": "flash",
+      "fwd_ms": 19.977216720581055,
+      "fwd_bwd_ms": 68.8936996459961,
+      "peak_mem_mb": 788.2509765625,
+      "oom": false
+    },
+    {
+      "N": 16384,
+      "backend": "math",
+      "fwd_ms": null,
+      "fwd_bwd_ms": null,
+      "peak_mem_mb": null,
+      "oom": true
+    },
+    {
+      "N": 16384,
+      "backend": "flash",
+      "fwd_ms": 73.39110565185547,
+      "fwd_bwd_ms": 264.0107421875,
+      "peak_mem_mb": 1560.2509765625,
+      "oom": false
+    }
+  ]
 }
