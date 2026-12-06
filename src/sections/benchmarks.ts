@@ -3,7 +3,7 @@ import data from '../data/benchmarks.json';
 import { blockSizes, flashIO } from '../math/attention';
 import { createChart } from '../viz/chart';
 import { $, byteTicks, fmtBytes, h, stat } from '../viz/dom';
-import { GPUS } from './roofline';
+import { GPUS } from './gpus';
 
 interface Row {
   N: number;
@@ -204,6 +204,6 @@ function mountBench() {
     stat('math backend OOM from', ooms.length ? `N = ${kfmt(Math.min(...ooms))}` : 'never', ooms.length ? `${tiledName} keeps going` : 'in this range'),
     diffs.length
       ? stat(`max |O_${tiledName === 'flash' ? 'flash' : 'mem-eff'} − O_math|`, Math.max(...diffs).toExponential(1), 'FP16; different summation order', 'good')
-      : stat('exactness', 'see §05', 'measured runs record max |Δ|'),
+      : stat('exactness', 'see §04', 'measured runs record max |Δ|'),
   );
 }

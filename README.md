@@ -8,18 +8,13 @@ Every visualization runs the real algorithm in the browser on small matrices (`s
 
 ## Sections
 
-1. **The problem**: memory of the N×N intermediates vs. GPU capacity
-2. **Hardware**: SRAM/HBM hierarchy and a roofline of each attention kernel
-3. **Standard attention**: the 3-kernel baseline and its HBM traffic
-4. **Online softmax**: running max/sum rescaling, and why the max is subtracted
-5. **Tiled forward pass**: Algorithm 1 step by step (HBM vs. SRAM, pseudocode, IO counter, exactness)
-6. **Backward + recomputation**: Algorithm 2 step by step, plus a store-vs-recompute calculator
-7. **IO complexity**: Θ(Nd + N²) vs. Θ(N²d²/M), interactive in N, d, M
-8. **Block-sparse FlashAttention**: paint a block mask and watch tiles get skipped
-9. **Benchmarks**: paper results plus a chart of `bench/bench_sdpa.py` output
-10. **FA2 / FA3**: loop reordering, sequence parallelism, SM occupancy
-11. **Beyond attention**: kernel fusion for ordinary layers
-12. **Limitations & discussion**
+1. **The problem**: memory of the N×N intermediates, and the SRAM/HBM hierarchy
+2. **Standard attention**: the 3-kernel baseline and its HBM traffic
+3. **Online softmax**: running max/sum rescaling
+4. **Tiled forward pass**: Algorithm 1 step by step
+5. **Recomputation**: store-vs-recompute calculator for the backward pass
+6. **Benchmarks**: paper results plus measured `bench/bench_sdpa.py` output
+7. **What's next**: FA2/FA3, limitations, discussion questions
 
 ## Develop
 

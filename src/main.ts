@@ -3,29 +3,19 @@ import './style.css';
 import renderMathInElement from 'katex/contrib/auto-render';
 
 import { mountProblem } from './sections/problem';
-import { mountRoofline } from './sections/roofline';
 import { mountStandard } from './sections/standard';
 import { mountOnlineSoftmax } from './sections/onlineSoftmax';
 import { mountForward } from './sections/forward';
 import { mountBackward } from './sections/backward';
-import { mountIO } from './sections/io';
-import { mountSparse } from './sections/sparse';
 import { mountBenchmarks } from './sections/benchmarks';
-import { mountFA2 } from './sections/fa2';
-import { mountFusion } from './sections/fusion';
 
 const mounts: Array<[string, () => void]> = [
   ['problem', mountProblem],
-  ['roofline', mountRoofline],
   ['standard', mountStandard],
   ['online softmax', mountOnlineSoftmax],
   ['forward', mountForward],
   ['backward', mountBackward],
-  ['io', mountIO],
-  ['sparse', mountSparse],
   ['benchmarks', mountBenchmarks],
-  ['fa2', mountFA2],
-  ['fusion', mountFusion],
 ];
 for (const [name, mount] of mounts) {
   try {
