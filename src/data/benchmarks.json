@@ -1,0 +1,12 @@
+{
+  "measured": false,
+  "meta": {
+    "note": "Placeholder. Run `python bench/bench_sdpa.py` on a CUDA GPU to overwrite with measurements.",
+    "dtype": "float16",
+    "batch": 4,
+    "heads": 16,
+    "head_dim": 64,
+    "causal": false
+  },
+  "results": []
+}

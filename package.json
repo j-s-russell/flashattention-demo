@@ -1,0 +1,21 @@
+{
+  "name": "flashattention-demo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "tsx src/math/attention.test.ts"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "katex": "^0.19.1"
+  }
+}

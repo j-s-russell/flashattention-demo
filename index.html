@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FlashAttention, Interactively</title>
+    <meta
+      name="description"
+      content="An interactive explainer of FlashAttention: tiling, online softmax, recomputation, IO-awareness, block-sparsity, and what came after."
+    />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
+    <script>
+      // set theme before paint to avoid a flash
+      (function () {
+        var t = localStorage.getItem('theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      })();
+    </script>
+  </head>
+  <body>
+    <nav class="topnav">
+      <a class="brand" href="#top">⚡ FlashAttention</a>
+      <div class="links">
+        <a href="#problem">Problem</a>
+        <a href="#hardware">Hardware</a>
+        <a href="#standard">Standard</a>
+        <a href="#online-softmax">Online softmax</a>
+        <a href="#forward">Tiled forward</a>
+        <a href="#backward">Recomputation</a>
+        <a href="#io">IO complexity</a>
+        <a href="#sparse">Block-sparse</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#evolution">FA2 / FA3</a>
+        <a href="#beyond">Beyond</a>
+        <a href="#discussion">Discussion</a>
+      </div>
+      <button class="btn" id="theme-toggle" type="button" title="Toggle light/dark">◐</button>
+    </nav>
+
+    <header class="hero" id="top">
+      <div class="kicker">CS7150 · Deep Learning · Paper demo</div>
+      <h1>FlashAttention, interactively</h1>
+      <p class="lede">
+        <em>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</em> — Dao, Fu, Ermon, Rudra &amp; Ré,
+        NeurIPS 2022 (<a href="https://arxiv.org/abs/2205.14135">arXiv:2205.14135</a>). Every widget below runs the real
+        algorithm in your browser on small matrices, so the numbers you see are computed, not animated.
+      </p>
+      <div class="takeaways">
+        <div><b>Memory traffic is the bottleneck.</b>Attention spends most of its time moving the N×N matrix between HBM and the chip, not doing math.</div>
+        <div><b>Tile + online softmax.</b>Process Q, K, V in SRAM-sized blocks; fix up the softmax with a running max and sum, so S and P are never written to HBM.</div>
+        <div><b>Recompute instead of store.</b>The backward pass rebuilds attention tiles from Q, K and two N-vectors. More FLOPs, far fewer bytes, faster.</div>
+        <div><b>Exact, not approximate.</b>Same output as standard attention (up to float rounding), with memory linear in N.</div>
+      </div>
+    </header>
+
+    <!-- 1 ---------------------------------------------------------------- -->
+    <section class="chapter" id="problem">
+      <div class="kicker">01 · The problem</div>
+      <h2>Attention is quadratic, and the quadratic part is memory</h2>
+      <p>
+        For a sequence of length $N$ with head dimension $d$, attention computes
+        $$S = \tau\, QK^\top \in \mathbb{R}^{N\times N},\qquad P = \mathrm{softmax}(S),\qquad O = PV \in \mathbb{R}^{N\times d},$$
+        with $\tau = 1/\sqrt{d}$. The inputs and output are $O(Nd)$, but the intermediates $S$ and $P$ are $O(N^2)$. With
+        $d = 64$ and $N = 4096$ the $N\times N$ matrix is already 64× bigger than $Q$. A standard implementation writes both
+        $S$ and $P$ to GPU memory (and keeps $P$ around for the backward pass).
+      </p>
+      <div class="widget" id="w-problem"></div>
+      <p>
+        Most “efficient attention” work (sparse, low-rank, kernelized) attacks the $O(N^2)$ <em>FLOPs</em> by approximating
+        attention, and often gets no wall-clock speedup. FlashAttention attacks the $O(N^2)$ <em>memory reads and writes</em>
+        instead — and keeps the result exact.
+      </p>
+    </section>
+
+    <!-- 2 ---------------------------------------------------------------- -->
+    <section class="chapter" id="hardware">
+      <div class="kicker">02 · Why it works</div>
+      <h2>The GPU memory hierarchy and the roofline</h2>
+      <p>
+        A GPU has a little very fast on-chip memory (SRAM: registers and shared memory, ~192 KB per streaming
+        multiprocessor) and a lot of slower off-chip memory (HBM). Every kernel loads inputs from HBM into SRAM, computes,
+        and writes outputs back. Whether a kernel is limited by arithmetic or by memory traffic is determined by its
+        <strong>arithmetic intensity</strong>: FLOPs performed per byte moved.
+      </p>
+      <div class="cols">
+        <div class="widget">
+          <div class="widget-title">Memory hierarchy (A100, figures from the paper)</div>
+          <div class="pyramid">
+            <div style="width: 38%; background: var(--sram)"><b>SRAM</b>19 TB/s · 20 MB total</div>
+            <div style="width: 66%; background: var(--hbm)"><b>GPU HBM</b>1.5 TB/s · 40 GB</div>
+            <div style="width: 94%; background: #666"><b>CPU DRAM</b>12.8 GB/s · &gt;1 TB</div>
+          </div>
+          <p class="muted" style="font-size: 0.9rem">
+            SRAM is ~10× faster but ~2000× smaller than HBM. Compute (312 TFLOP/s FP16 on A100) has been growing faster than
+            memory bandwidth, so more and more operations end up memory-bound.
+          </p>
+        </div>
+        <div class="widget" id="w-roofline"></div>
+      </div>
+      <p>
+        Softmax, masking, and dropout perform about one operation per element they read, so they are deeply memory-bound.
+        Even the matmul $QK^\top$ has a short inner dimension ($d = 64$) and a huge output ($N^2$), so its intensity is
+        modest. Fusing the whole attention into one kernel that never writes $S$ or $P$ moves the point far to the right
+        — that is the core idea of the paper.
+      </p>
+    </section>
+
+    <!-- 3 ---------------------------------------------------------------- -->
+    <section class="chapter" id="standard">
+      <div class="kicker">03 · Baseline</div>
+      <h2>Standard attention, kernel by kernel</h2>
+      <p>
+        The textbook implementation (the paper's Algorithm 0) runs three kernels. Each one reads its inputs from HBM and
+        writes its outputs back. Step through it and watch the HBM traffic counter: the $N\times N$ matrices go across the
+        bus four times.
+      </p>
+      <div class="widget" id="w-standard"></div>
+    </section>
+
+    <!-- 4 ---------------------------------------------------------------- -->
+    <section class="chapter" id="online-softmax">
+      <div class="kicker">04 · Key trick #1</div>
+      <h2>Online softmax: softmax one block at a time</h2>
+      <p>
+        Softmax needs the whole row: $\mathrm{softmax}(x)_i = e^{x_i - m}/\ell$ with $m = \max_j x_j$ (for numerical
+        safety) and $\ell = \sum_j e^{x_j - m}$. That looks like it forbids tiling. But the statistics can be
+        <em>merged</em>. If we have seen a prefix with statistics $(m, \ell)$ and a new block $x^{(b)}$ arrives,
+        $$m' = \max\!\big(m,\ \max_j x^{(b)}_j\big),\qquad \ell' = e^{m - m'}\,\ell + \sum_j e^{x^{(b)}_j - m'}.$$
+        The factor $e^{m - m'}$ rescales the old sum to the new max. The same factor rescales a running output
+        $o = \sum_j e^{x_j - m} v_j$, so we can accumulate $PV$ without ever holding the full row of $P$.
+      </p>
+      <div class="widget" id="w-online"></div>
+    </section>
+
+    <!-- 5 ---------------------------------------------------------------- -->
+    <section class="chapter" id="forward">
+      <div class="kicker">05 · The algorithm</div>
+      <h2>Tiled forward pass (Algorithm 1)</h2>
+      <p>
+        Split $K, V$ into $T_c$ blocks of $B_c$ rows and $Q, O$ into $T_r$ blocks of $B_r$ rows. The outer loop loads one
+        $K_j, V_j$ block into SRAM; the inner loop streams every $Q_i$ block past it, computes the small tile
+        $S_{ij} = \tau Q_i K_j^\top$ on chip, and folds it into $O_i$ with the online-softmax update. Only $O$ and two
+        length-$N$ vectors, $\ell$ (running sum) and $m$ (running max), ever live in HBM. The $N\times N$ matrix exists
+        only one tile at a time.
+      </p>
+      <div class="widget" id="w-forward"></div>
+      <div class="callout">
+        <b>Try:</b> step through one full column of tiles and watch the rows of $O$ change. They are only correct once
+        every $K_j$ block has been seen — the “max |O − O<sub>ref</sub>|” readout drops to ~1e-16 exactly at the end.
+        Turn on <em>causal</em> to see tiles above the diagonal skipped entirely. Increase $B_c$ (more SRAM) and the
+        number of passes over $Q$ and $O$ drops, so HBM traffic falls.
+      </div>
+    </section>
+
+    <!-- 6 ---------------------------------------------------------------- -->
+    <section class="chapter" id="backward">
+      <div class="kicker">06 · Key trick #2</div>
+      <h2>Backward pass and recomputation (Algorithm 2)</h2>
+      <p>
+        The gradients need $P$:
+        $dV = P^\top dO$, $dP = dO\,V^\top$, $dS = P \circ (dP - D)$ with $D_i = \mathrm{rowsum}(dO_i \circ O_i)$, then
+        $dQ = \tau\, dS\,K$ and $dK = \tau\, dS^\top Q$. Standard attention saves the $N\times N$ matrix $P$ from the forward
+        pass. FlashAttention saves only $O$ and the statistics $(\ell, m)$, and <strong>recomputes</strong> each tile
+        $P_{ij} = \mathrm{diag}(\ell_i)^{-1} e^{S_{ij} - m_i}$ from $Q_i$ and $K_j$ when it is needed. This is selective
+        gradient checkpointing done inside the kernel.
+      </p>
+      <div class="widget" id="w-backward"></div>
+      <div class="widget" id="w-recompute-tradeoff"></div>
+    </section>
+
+    <!-- 7 ---------------------------------------------------------------- -->
+    <section class="chapter" id="io">
+      <div class="kicker">07 · Analysis</div>
+      <h2>IO complexity: $\Theta(Nd + N^2)$ vs $\Theta(N^2 d^2 / M)$</h2>
+      <p>
+        Let $M$ be the SRAM size (in elements) with $d \le M \le Nd$. Standard attention needs $\Theta(Nd + N^2)$ HBM
+        accesses. FlashAttention picks $B_c = \lceil M/4d \rceil$ and $B_r = \min(B_c, d)$; each of the
+        $T_c = N/B_c$ outer iterations reads all of $Q$ and $O$ once, giving $\Theta(N d \cdot T_c) = \Theta(N^2 d^2 / M)$
+        (Theorem 2). For typical $d$ = 64–128 and $M \approx$ 100 KB, $d^2$ is many times smaller than $M$, so this is many
+        times fewer accesses. The paper also proves no exact attention algorithm can do asymptotically better for all
+        $M$ in this range (Proposition 3).
+      </p>
+      <div class="widget" id="w-io"></div>
+    </section>
+
+    <!-- 8 ---------------------------------------------------------------- -->
+    <section class="chapter" id="sparse">
+      <div class="kicker">08 · Extension</div>
+      <h2>Block-sparse FlashAttention</h2>
+      <p>
+        Given a block mask $\tilde M \in \{0,1\}^{T_r \times T_c}$, simply skip tile $(i, j)$ when $\tilde M_{ij} = 0$.
+        IO falls to $\Theta(Nd + N^2 d^2 s / M)$ where $s$ is the fraction of nonzero blocks, and the runtime falls
+        roughly in proportion. Unlike the dense kernel this <em>is</em> an approximation of full attention — but an exact
+        computation of the masked attention. The paper used a fixed butterfly pattern to train on sequences up to 64K
+        (Path-256).
+      </p>
+      <div class="widget" id="w-sparse"></div>
+    </section>
+
+    <!-- 9 ---------------------------------------------------------------- -->
+    <section class="chapter" id="benchmarks">
+      <div class="kicker">09 · Results</div>
+      <h2>Benchmarks</h2>
+      <p>Headline results reported in the paper (A100 unless noted):</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Setting</th><th>Result</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>BERT-large training (seq 512), vs. MLPerf 1.1 record</td><td>15% faster end-to-end</td></tr>
+            <tr><td>GPT-2 training (seq 1K), vs. HuggingFace / Megatron-LM</td><td>up to 3× / 1.7× faster</td></tr>
+            <tr><td>Long-Range Arena (seq 1K–4K)</td><td>2.4× faster</td></tr>
+            <tr><td>GPT-2 with 4K context</td><td>0.7 better perplexity, still faster than Megatron at 1K</td></tr>
+            <tr><td>Path-X (seq 16K) / Path-256 (seq 64K, block-sparse)</td><td>first better-than-chance Transformers: 61.4% / 63.1%</td></tr>
+            <tr><td>Attention memory footprint</td><td>linear in N; up to 20× less than exact baselines</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        The paper's Figure 2 makes the recomputation point concrete for GPT-2 medium attention (seq 1024, head dim 64, 16
+        heads, batch 64, A100): FlashAttention does <em>more</em> FLOPs but moves far fewer bytes, and is much faster.
+      </p>
+      <div class="widget" id="w-fig2"></div>
+      <h3>Run it yourself: PyTorch SDPA, math vs. an IO-aware backend</h3>
+      <p>
+        <code>bench/bench_sdpa.py</code> in this repo times <code>torch.nn.functional.scaled_dot_product_attention</code>
+        with the math backend (standard attention) against an IO-aware tiled backend in FP16 for $N$ = 512 … 16K, records
+        peak memory, catches out-of-memory, and checks the outputs agree. On Ampere or newer GPUs (A100, L4, H100) the tiled
+        backend is FlashAttention; on older GPUs such as the T4 it is the memory-efficient kernel, which uses the same
+        ideas. It writes <code>src/data/benchmarks.json</code>, which this chart reads.
+      </p>
+      <div class="widget" id="w-bench"></div>
+    </section>
+
+    <!-- 10 --------------------------------------------------------------- -->
+    <section class="chapter" id="evolution">
+      <div class="kicker">10 · What came next</div>
+      <h2>FlashAttention-2, FlashAttention-3, and adoption</h2>
+      <div class="timeline">
+        <div class="card">
+          <h3>FlashAttention <span class="badge">2022</span></h3>
+          <ul>
+            <li>IO-aware tiling + online softmax + recomputation.</li>
+            <li>Outer loop over K/V blocks; parallel over batch × heads.</li>
+            <li>~25–40% of A100 peak FLOP/s in the forward pass.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>FlashAttention-2 <span class="badge">2023</span></h3>
+          <ul>
+            <li><b>Fewer non-matmul FLOPs:</b> keep $O$ unnormalized, divide by $\ell$ once at the end; save only the
+              log-sum-exp $L = m + \log \ell$.</li>
+            <li><b>Parallelize over sequence length:</b> swap the loops — outer over $Q$ blocks, each in its own thread
+              block. Fills the GPU even when batch × heads is small.</li>
+            <li><b>Better warp partitioning:</b> split $Q$ across warps instead of $K$, avoiding shared-memory reductions.</li>
+            <li>~2× FA1; 50–73% of A100 peak.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>FlashAttention-3 <span class="badge">2024</span></h3>
+          <ul>
+            <li>Targets Hopper (H100): asynchronous Tensor Cores (WGMMA) and TMA.</li>
+            <li><b>Warp specialization:</b> producer warps load, consumer warps compute, overlapped.</li>
+            <li><b>Ping-pong scheduling:</b> overlap one warpgroup's softmax with another's GEMMs.</li>
+            <li><b>FP8</b> with block quantization and incoherent processing to limit error.</li>
+            <li>1.5–2× FA2 in FP16 (up to ~740 TFLOP/s, ~75% utilization); close to 1.2 PFLOP/s in FP8.</li>
+          </ul>
+        </div>
+      </div>
+      <h3>Why swapping the loops matters</h3>
+      <p>
+        In FA1 one thread block owns a (batch, head) pair and sweeps all tiles. With long sequences, batch × heads is
+        often smaller than the number of streaming multiprocessors (108 on A100), so most of the GPU idles. FA2 gives each
+        $Q$ block its own thread block, and $O_i$ stays on chip until it is finished.
+      </p>
+      <div class="widget" id="w-fa2"></div>
+      <h3>Adoption</h3>
+      <ul>
+        <li><b>PyTorch</b>: <code>F.scaled_dot_product_attention</code> (PyTorch 2.0+) dispatches to a FlashAttention kernel
+          when it can; FA2 kernels since 2.2.</li>
+        <li><b>Hugging Face Transformers</b>: <code>attn_implementation="flash_attention_2"</code> or SDPA by default.</li>
+        <li><b>vLLM</b> and other inference engines use FlashAttention kernels (combined with paged KV caches) for prefill
+          and decoding.</li>
+        <li>Variants for decoding (Flash-Decoding splits along the KV length) and for other hardware (Triton, ROCm ports).</li>
+      </ul>
+    </section>
+
+    <!-- 11 --------------------------------------------------------------- -->
+    <section class="chapter" id="beyond">
+      <div class="kicker">11 · Beyond attention</div>
+      <h2>IO-aware fusion for ordinary layers</h2>
+      <p>
+        The lesson generalizes: any chain of memory-bound operations that each round-trip through HBM can be fused into a
+        single kernel. Fused LayerNorm, bias + GeLU + dropout, and fused MLPs follow the same idea, and compilers like
+        Triton and <code>torch.compile</code> (TorchInductor) do this kind of fusion automatically for elementwise and
+        reduction chains. What they cannot easily do is FlashAttention's trick — fusing <em>across a softmax
+        reduction</em> by algebraically rewriting it.
+      </p>
+      <div class="widget" id="w-fusion"></div>
+    </section>
+
+    <!-- 12 --------------------------------------------------------------- -->
+    <section class="chapter" id="discussion">
+      <div class="kicker">12 · Limitations &amp; discussion</div>
+      <h2>Limitations and open questions</h2>
+      <ul>
+        <li><b>Hand-written CUDA per variant.</b> Each new attention variant (new masks, biases, head layouts) needed new
+          low-level kernel code. The authors call this out and point to a high-level language that compiles IO-aware
+          kernels; Triton versions and PyTorch's <code>FlexAttention</code> are steps in that direction.</li>
+        <li><b>Hardware dependence.</b> Block sizes depend on SRAM size; peak performance depends on architecture
+          features (FA3 is Hopper-specific). Porting to AMD, TPUs, or Apple silicon is real work.</li>
+        <li><b>Single-GPU IO model.</b> The analysis covers HBM↔SRAM. Multi-GPU attention (sequence/context parallelism)
+          adds another level of the hierarchy.</li>
+        <li><b>Not fewer FLOPs.</b> Dense FlashAttention is still $O(N^2 d)$ compute; it makes long context feasible, not
+          free.</li>
+      </ul>
+      <div class="callout">
+        <b>Questions for discussion</b>
+        <ol>
+          <li>When does recomputation beat storing activations, and how does this relate to gradient checkpointing?</li>
+          <li>Do approximate attention methods still matter now that exact attention scales linearly in memory?</li>
+          <li>How much of this advantage survives on non-NVIDIA hardware (AMD, TPUs, Apple silicon)?</li>
+        </ol>
+      </div>
+    </section>
+
+    <footer>
+      <p><b>References</b></p>
+      <ul>
+        <li>T. Dao, D. Y. Fu, S. Ermon, A. Rudra, C. Ré. <a href="https://arxiv.org/abs/2205.14135">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a>. NeurIPS 2022.</li>
+        <li>T. Dao. <a href="https://arxiv.org/abs/2307.08691">FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning</a>. 2023.</li>
+        <li>J. Shah, G. Bikshandi, Y. Zhang, V. Thakkar, P. Ramani, T. Dao. <a href="https://arxiv.org/abs/2407.08608">FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision</a>. 2024.</li>
+        <li>M. Milakov, N. Gimelshein. <a href="https://arxiv.org/abs/1805.02867">Online normalizer calculation for softmax</a>. 2018.</li>
+        <li>M. Rabe, C. Staats. <a href="https://arxiv.org/abs/2112.05682">Self-attention Does Not Need O(n²) Memory</a>. 2021.</li>
+        <li>S. Williams, A. Waterman, D. Patterson. Roofline: an insightful visual performance model. CACM 2009.</li>
+      </ul>
+      <p>Built for CS7150 (Northeastern, Fall 2026). Source: <a href="https://github.com/j-s-russell/flashattention-demo">github.com/j-s-russell/flashattention-demo</a>.</p>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
