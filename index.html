@@ -96,6 +96,11 @@
         The same rescaling factor $e^{m - m'}$ fixes up a running output, so $PV$ can be accumulated without ever
         holding a full row of $P$.
       </p>
+      <p>
+        <b>FA1</b> keeps that output normalized, dividing by $\ell$ after every block. <b>FA2</b> adds <em>lazy
+        softmax</em>: keep the output unnormalized and divide by $\ell$ once at the end. The answer is the same, with
+        fewer slow non-matmul operations.
+      </p>
       <div class="widget" id="w-online"></div>
     </section>
 
@@ -151,7 +156,7 @@
         <div class="card">
           <h3>FlashAttention-2 <span class="badge">2023</span></h3>
           <ul>
-            <li>Parallelizes over sequence length and cuts non-matmul work.</li>
+            <li>Lazy softmax (§03) and parallelism over sequence length.</li>
             <li>~2× faster than FA1.</li>
           </ul>
         </div>

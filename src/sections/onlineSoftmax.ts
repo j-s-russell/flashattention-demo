@@ -1,4 +1,5 @@
-// 04: online softmax over a single row, chunk by chunk, with running max / sum / output.
+// 03: online softmax over a single row, chunk by chunk. FA1 renormalizes the output every chunk;
+// FA2 (lazy softmax) keeps it unnormalized and divides by ℓ once at the end.
 import { rng } from '../math/attention';
 import { $, button, fmtNum, h, select, slider, stat } from '../viz/dom';
 import { createStepper } from '../viz/stepper';
@@ -11,7 +12,9 @@ interface Frame {
   chunk: number; // chunk just processed (-1 = before start, C = normalized)
   m: number;
   l: number;
-  o: number; // unnormalized running output Σ e^{x-m} v
+  o: number; // FA2: unnormalized running output Σ e^{x-m} v
+  oN: number; // FA1: normalized running output, updated with the paper's Algorithm 1 rule
+  divs: number; // FA1: divisions by ℓ performed so far
   localMax: number;
   rescale: number;
 }
@@ -32,10 +35,11 @@ export function mountOnlineSoftmax() {
     v = Array.from({ length: L }, () => Math.round((g.next() * 2 - 1) * 10) / 10);
   };
   const build = () => {
-    frames = [{ chunk: -1, m: -Infinity, l: 0, o: 0, localMax: NaN, rescale: NaN }];
+    frames = [{ chunk: -1, m: -Infinity, l: 0, o: 0, oN: 0, divs: 0, localMax: NaN, rescale: NaN }];
     let m = -Infinity;
     let l = 0;
     let o = 0;
+    let oN = 0;
     const C = Math.ceil(L / B);
     for (let c = 0; c < C; c++) {
       const xs = x.slice(c * B, (c + 1) * B);
@@ -50,12 +54,16 @@ export function mountOnlineSoftmax() {
         ls += p;
         os += p * vs[k];
       });
-      l = a * l + ls;
+      const lNew = a * l + ls;
+      // FA1: O <- diag(ℓ_new)^-1 (diag(ℓ) e^{m - m_new} O + e^{x - m_new} v)
+      oN = (l * a * oN + os) / lNew;
+      // FA2: o <- e^{m - m_new} o + e^{x - m_new} v   (no division)
       o = a * o + os;
+      l = lNew;
       m = mNew;
-      frames.push({ chunk: c, m, l, o, localMax: lm, rescale: a });
+      frames.push({ chunk: c, m, l, o, oN, divs: c + 1, localMax: lm, rescale: a });
     }
-    frames.push({ chunk: C, m, l, o, localMax: NaN, rescale: NaN });
+    frames.push({ chunk: C, m, l, o, oN, divs: C, localMax: NaN, rescale: NaN });
   };
   gen();
   build();
@@ -64,6 +72,8 @@ export function mountOnlineSoftmax() {
   const svg = document.createElementNS(svgNS, 'svg');
   svg.classList.add('bars');
   const stats = h('div', { class: 'stats' });
+  const fa1 = h('div', { class: 'stats' });
+  const fa2 = h('div', { class: 'stats' });
   const compare = h('div', { class: 'stats' });
 
   const stepper = createStepper({
@@ -73,14 +83,14 @@ export function mountOnlineSoftmax() {
       const C = Math.ceil(L / B);
       if (f.chunk < 0) return 'Start with m = −∞, ℓ = 0, o = 0. Nothing has been seen yet.';
       if (f.chunk >= C)
-        return `Finally divide: output = o / ℓ = <b>${fmtNum(f.o / f.l, 5)}</b>. Each probability is e<sup>x−m</sup>/ℓ with the final m and ℓ — identical to the two-pass softmax.`;
+        return `Done. <b>FA1</b> already holds the normalized output, after dividing by ℓ ${C} times. <b>FA2</b> divides once now: o / ℓ = <b>${fmtNum(f.o / f.l, 5)}</b>. Same answer, identical to the two-pass softmax.`;
       const prev = frames[k - 1];
       const changed = f.m !== prev.m;
       return `Chunk ${f.chunk + 1}: local max ${fmtNum(f.localMax, 3)}. ${
         changed
-          ? `New running max ${fmtNum(prev.m, 3)} → <b>${fmtNum(f.m, 3)}</b>, so the old ℓ and o are multiplied by e<sup>m_old − m_new</sup> = <b>${fmtNum(f.rescale, 4)}</b>.`
-          : 'Running max unchanged, so the old ℓ and o are kept as is (rescale = 1).'
-      } Then add this chunk's terms.`;
+          ? `New running max ${fmtNum(prev.m, 3)} → <b>${fmtNum(f.m, 3)}</b>, so the old ℓ and output are multiplied by e<sup>m_old − m_new</sup> = <b>${fmtNum(f.rescale, 4)}</b>.`
+          : 'Running max unchanged (rescale = 1).'
+      } Add this chunk's terms. <b>FA1</b> then re-divides its output by the new ℓ; <b>FA2</b> skips that.`;
     },
   });
 
@@ -133,6 +143,12 @@ export function mountOnlineSoftmax() {
     ),
     svg,
     stats,
+    h(
+      'div',
+      { class: 'cols', style: 'margin-top:1rem' },
+      h('div', {}, h('div', { class: 'widget-title' }, 'FA1: online softmax (normalize every chunk)'), fa1),
+      h('div', {}, h('div', { class: 'widget-title' }, 'FA2: + lazy softmax (divide once at the end)'), fa2),
+    ),
     h('div', { class: 'widget-title', style: 'margin-top:1rem' }, 'Why subtract the max? Compare with the naive formula'),
     compare,
     stepper.el,
@@ -215,11 +231,20 @@ export function mountOnlineSoftmax() {
     });
 
     const refOut = ref.reduce((s, p, i) => s + p * v[i], 0);
+    const done = f.chunk >= C;
     stats.replaceChildren(
       stat('running max m', fmtNum(f.m, 4)),
       stat('running sum ℓ', fmtNum(f.l, 4), 'Σ e^(xᵢ − m) so far'),
-      stat('running output o', fmtNum(f.o, 4), 'Σ e^(xᵢ − m)·vᵢ (unnormalized)'),
-      stat('o / ℓ', f.l > 0 ? fmtNum(f.o / f.l, 5) : '—', f.chunk >= C ? `reference ${fmtNum(refOut, 5)}` : 'partial'),
+      stat('reference output', fmtNum(refOut, 5), 'two-pass softmax · v'),
+    );
+    fa1.replaceChildren(
+      stat('stored output O', f.l > 0 ? fmtNum(f.oN, 5) : '—', 'always normalized (÷ ℓ)'),
+      stat('divisions by ℓ', String(f.divs), 'one per chunk', f.divs > 1 ? 'bad' : ''),
+    );
+    fa2.replaceChildren(
+      stat('stored output o', fmtNum(f.o, 4), 'unnormalized Σ e^(xᵢ − m)·vᵢ'),
+      stat('final o / ℓ', done ? fmtNum(f.o / f.l, 5) : '—', done ? 'divided once' : 'not divided yet'),
+      stat('divisions by ℓ', done ? '1' : '0', 'once, at the end', 'good'),
     );
 
     // naive vs safe
